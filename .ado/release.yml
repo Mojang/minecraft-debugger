@@ -1,0 +1,103 @@
+# Publishes the extension to the VS Code Marketplace and pushes the release tag back to GitHub.
+# .github/workflows/release.yml creates the GitHub release for each pushed tag, then this pipeline attaches its VSIX.
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr: none
+
+variables:
+  # Provides GitHubAuthorization, which is used to attach the VSIX to the GitHub release.
+  - group: GlobalVarsAllProjects
+  - name: MarketplaceServiceConnection
+    value: 'Minecraft-Debugger-Publishing'
+  - name: GitHubRepository
+    value: 'Mojang/minecraft-debugger'
+
+jobs:
+  - job: Release
+    displayName: 'Release to VS Code Marketplace'
+    timeoutInMinutes: 60
+
+    workspace:
+      clean: all
+
+    pool:
+      name: MC-Build-1ES-Linux
+      demands:
+        - ImageOverride -equals MC-Build-1ES-Image-Bedrock-Linux
+
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: true
+
+      - task: NodeTool@0
+        displayName: 'Use Node.js 20.x'
+        inputs:
+          versionSpec: '20.x'
+
+      - script: npm run ci:all
+        displayName: 'Install dependencies'
+
+      # semantic-release pushes the tag using the checkout's persisted GitHub service connection credentials.
+      - task: AzureCLI@2
+        name: SemanticRelease
+        displayName: 'Publish release'
+        inputs:
+          azureSubscription: ${{ variables.MarketplaceServiceConnection }}
+          scriptType: pscore
+          scriptLocation: inlineScript
+          inlineScript: |
+            $ErrorActionPreference = 'Stop'
+
+            $existingTags = @(git tag --points-at HEAD --list 'v*')
+            $repositoryUrl = git remote get-url origin
+
+            npx semantic-release --repository-url $repositoryUrl
+            if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+            }
+
+            $releaseTag = @(git tag --points-at HEAD --list 'v*') |
+              Where-Object { $existingTags -notcontains $_ } |
+              Select-Object -First 1
+
+            if (-not $releaseTag) {
+              Write-Host 'No release was published.'
+              exit 0
+            }
+
+            $vsixPath = Join-Path (Get-Location) "minecraft-debugger-$($releaseTag.TrimStart('v')).vsix"
+            if (-not (Test-Path $vsixPath)) {
+              throw "Expected VSIX was not found: $vsixPath"
+            }
+
+            Write-Host "Published $releaseTag from $vsixPath"
+            Write-Host "##vso[task.setvariable variable=ReleaseTag]$releaseTag"
+            Write-Host "##vso[task.setvariable variable=VsixPath]$vsixPath"
+        env:
+          VSCE_AZURE_CREDENTIAL: true
+
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish VSIX artifact'
+        condition: and(succeeded(), ne(variables['ReleaseTag'], ''))
+        inputs:
+          targetPath: '$(VsixPath)'
+          artifact: 'vsix'
+
+      - task: PowerShell@2
+        displayName: 'Attach VSIX to GitHub release'
+        condition: and(succeeded(), ne(variables['ReleaseTag'], ''))
+        inputs:
+          pwsh: true
+          filePath: '.ado/scripts/Add-GitHubReleaseAsset.ps1'
+          arguments: >-
+            -Repository '$(GitHubRepository)'
+            -Tag '$(ReleaseTag)'
+            -AssetPath '$(VsixPath)'
+        env:
+          GITHUB_TOKEN: $(GitHubAuthorization)

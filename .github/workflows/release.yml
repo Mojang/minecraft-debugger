@@ -1,32 +1,112 @@
 name: release
 
+# Tags are pushed by the Azure DevOps release pipeline (.ado/release.yml) after publishing to the
+# VS Code Marketplace. That pipeline attaches the VSIX once this workflow has created the release.
 on:
   push:
-    branches: [main]
+    tags:
+      - 'v*'
 
 permissions:
-  id-token: write
   contents: write
 
 jobs:
   release:
+    name: Create GitHub Release
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
         with:
-          node-version: 20
-      - run: npm run ci:all
+          fetch-depth: 0
 
-      # Log into Azure CLI to get VSCE credentials
-      - name: Azure login
-        uses: azure/login@v2
-        with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-
-      - run: npm run release
+      - name: Create GitHub Release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VSCE_AZURE_CREDENTIAL: true
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+              Write-Host "Release $tag already exists."
+              exit 0
+          }
+          $global:LASTEXITCODE = 0
+
+          # Map conventional commit types to section headers (Angular preset, matching semantic-release)
+          $typeMap = [ordered]@{
+              'feat'   = 'Features'
+              'fix'    = 'Bug Fixes'
+              'perf'   = 'Performance Improvements'
+              'revert' = 'Reverts'
+          }
+
+          $previousTag = git describe --tags --abbrev=0 --match 'v*' "$tag^" 2>$null
+          $global:LASTEXITCODE = 0
+          $range = if ($previousTag) { "$previousTag..$tag" } else { $tag }
+          $logOutput = git log $range --format="%H%n%s%n%b%n---END---"
+
+          $sections = @{}
+          $breakingChanges = @()
+          $commitUrl = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/commit"
+
+          if ($logOutput) {
+              $commits = ($logOutput | Out-String) -split '---END---' | Where-Object { $_.Trim() }
+
+              foreach ($commit in $commits) {
+                  $lines = ($commit.Trim() -split "`n") | Where-Object { $_ -ne '' }
+                  if ($lines.Count -lt 2) { continue }
+
+                  $hash = $lines[0].Trim()
+                  $shortHash = $hash.Substring(0, [Math]::Min(7, $hash.Length))
+                  $subject = $lines[1].Trim()
+                  $body = if ($lines.Count -gt 2) { ($lines[2..($lines.Count - 1)] -join "`n").Trim() } else { '' }
+
+                  if ($subject -match '^(\w+?)(\(([^)]*)\))?!?:\s*(.+)$') {
+                      $type = $Matches[1].ToLower()
+                      $scope = $Matches[3]
+                      $description = $Matches[4]
+                      $isBreaking = $subject -match '^[^:]*!:' -or $body -match 'BREAKING[ -]CHANGE'
+                      $prefix = if ($scope) { "**${scope}:** " } else { '' }
+
+                      if ($typeMap.Contains($type)) {
+                          if (-not $sections.ContainsKey($type)) {
+                              $sections[$type] = @()
+                          }
+                          $sections[$type] += "* $prefix$description ([$shortHash]($commitUrl/$hash))"
+                      }
+
+                      if ($isBreaking) {
+                          if ($body -match 'BREAKING[ -]CHANGE:\s*(.+)') {
+                              $breakingChanges += "* $prefix$($Matches[1].Trim())"
+                          } else {
+                              $breakingChanges += "* $prefix$description"
+                          }
+                      }
+                  }
+              }
+          }
+
+          $notes = ''
+          foreach ($type in $typeMap.Keys) {
+              if ($sections.ContainsKey($type)) {
+                  $notes += "### $($typeMap[$type])`n`n"
+                  $notes += ($sections[$type] -join "`n") + "`n`n"
+              }
+          }
+
+          if ($breakingChanges.Count -gt 0) {
+              $notes += "### BREAKING CHANGES`n`n"
+              $notes += ($breakingChanges -join "`n") + "`n`n"
+          }
+
+          $notes += "---`n`n"
+          $notes += "Available on the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=mojang-studios.minecraft-debugger).`n"
+
+          $notesFile = New-TemporaryFile
+          $notes | Out-File -FilePath $notesFile -Encoding utf8 -NoNewline
+
+          gh release create $tag --title $tag --notes-file $notesFile.FullName --verify-tag
+          if ($LASTEXITCODE -ne 0) {
+              exit $LASTEXITCODE
+          }

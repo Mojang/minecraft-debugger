@@ -9,15 +9,6 @@ module.exports = {
                 packageVsix: true,
             },
         ],
-        [
-            '@semantic-release/github',
-            {
-                assets: [
-                    {
-                        path: '*.vsix',
-                    },
-                ],
-            },
-        ],
+        // GitHub releases are created by .github/workflows/release.yml when the release tag is pushed.
     ],
 };

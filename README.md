@@ -52,7 +52,7 @@ CheckNetIsolation.exe LoopbackExempt -a -p=S-1-15-2-424268864-5579737-879501358-
 
 #### Open Visual Studio Code within your development_behavior_packs folder
 
-In order for the debugger to know where to find your source JavaScript or TypeScript files, you'll need to specifically open up a window of Visual Studio Code relative to the behavior pack where your JavaScript or TypeScript source files are. This may be inside of Minecraft's development_behavior_packs folder (e.g., `localappdata%\Packages\Microsoft.MinecraftUWP_8wekyb3d8bbwe\LocalState\games\com.mojang\development_behavior_packs`) - or you may have your source code located in a separate folder (e.g., `c:\projects\myaddon`).
+In order for the debugger to know where to find your source JavaScript or TypeScript files, you'll need to specifically open up a window of Visual Studio Code relative to the behavior pack where your JavaScript or TypeScript source files are. This may be inside of Minecraft's development_behavior_packs folder (e.g., `%appdata%\Minecraft Bedrock\Users\Shared\games\com.mojang`) - or you may have your source code located in a separate folder (e.g., `c:\projects\myaddon`).
 
 Open up a Visual Studio Code window pointed at the folder with your add-on script source.
 
@@ -178,13 +178,25 @@ The Activity Bar icon ![image](/icons/creeper_icon.png) will open the Minecraft 
 ##### Minecraft Command Shortcuts
 Add shortcuts for your favorite Minecraft commands.
 
+A project can also provide shortcuts by checking a `minecraft-debugger.json` file into the root of the workspace folder. They are shown above your own shortcuts and update when the file changes. Each entry is either a command string or an object with a `command` and an optional `label`. Use `commandShortcutFiles` to load more shortcuts from other files in the folder. Entries are paths or globs relative to `minecraft-debugger.json`. A `.json` file holds an array of shortcuts (or an object with `commandShortcuts`); any other file, such as `.mcfunction` or `.txt`, holds one command per line, ignoring blank lines and lines starting with `#`. Shortcuts from files are listed after the inline ones. The file is only loaded in trusted workspaces.
+
+```json
+{
+    "commandShortcuts": [
+        "/time set day",
+        { "label": "Clear weather", "command": "/weather clear" }
+    ],
+    "commandShortcutFiles": ["tools/dev.mcfunction", "shortcuts/*.json"]
+}
+```
+
 ##### Script Profiler
 After setting a local path for saving captures, use `Start Profiler` and `Stop Profiler` to create performance captures of your actively running add-on.
 
 #### Diagnostics Window
-When attatched to a game server running Minecraft 1.21.10 or above, the debugger can display high level statistics to help diagnost performance issues.
+When attatched to a game server running Minecraft 1.21.10 or above, the debugger can display high level statistics to help diagnose performance issues.
 
-To open this view, run the command `Minecraft Diagnostics: Show Live Stats` or click the sidebar icon for the exension ![image](/icons/creeper_icon.png) and click the "Show Live Diagnostics" button.
+To open this view, run the command `Minecraft Diagnostics: Show Live Stats` or click the sidebar icon for the extension ![image](/icons/creeper_icon.png) and click the "Show Live Diagnostics" button.
 
 The server statistics it displays currently are:
 - Number of entities in the level (all dimensions)
@@ -196,10 +208,20 @@ The server statistics it displays currently are:
 - Network packet bandwidth usage
 - Network packet packet count (all and specific packet counts)
 - Entity handle counts per scripting pack (useful for detecting handle leaks)
+- Client side performance data (FPS, memory, entity systems, CPU profiling)
+
+NOTE: Client side performance data requires the "Enabled client diagnostics" creator setting to be enabled in Minecraft:
+<img width="1267" height="110" alt="image" src="https://github.com/user-attachments/assets/00078db7-1374-403c-9c3f-7fe5a9cb5a7a" />
+
 
 
 Example diagnostics view
 ![image](https://github.com/Mojang/minecraft-debugger/assets/1000311/fcafd4da-6017-4348-86df-571974b50012)
+
+We now also support pushing your own custom live diagnostics into the debugger from Minecraft via scripting. 
+The API is available [here](https://learn.microsoft.com/en-us/minecraft/creator/scriptapi/minecraft/debug-utilities/diagnosticsmanager?view=minecraft-bedrock-experimental) inside the `@minecraft/debug-utilities` module.
+Please see examples and further documentation [here](https://learn.microsoft.com/en-us/minecraft/creator/documents/scripting/developer-tools?view=minecraft-bedrock-stable).
+
 
 
 ## Feedback

@@ -8,9 +8,12 @@ import dynamicPropertyTab from './tabs/DynamicProperties';
 
 import serverScriptHandleCountsTab from './tabs/ServerScriptHandleCounts';
 import serverScriptSubscriberCountsTab from './tabs/ServerScriptSubscriberCounts';
+import serverEntitySystemTab from './tabs/ServerEntitySystems';
 
 import clientTimingTab from './tabs/ClientTiming';
 import clientMemoryTab from './tabs/ClientMemory';
+import clientEntitySystemTab from './tabs/ClientEntitySystems';
+import clientProfilerScopesTab from './tabs/ClientCPUProfiler';
 
 import editorNetworkStatsTab from './tabs/EditorNetworkStats';
 
@@ -22,8 +25,11 @@ export default [
     serverBandwidthTab,
     serverScriptHandleCountsTab,
     serverScriptSubscriberCountsTab,
+    serverEntitySystemTab,
     clientTimingTab,
     clientMemoryTab,
+    clientEntitySystemTab,
+    clientProfilerScopesTab,
     dynamicPropertyTab,
     editorNetworkStatsTab,
 ];

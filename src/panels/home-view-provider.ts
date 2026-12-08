@@ -7,6 +7,7 @@ import { getNonce } from '../utilities/getNonce';
 import { getUri } from '../utilities/getUri';
 import { EventEmitter } from 'stream';
 import { MinecraftCapabilities } from '../session';
+import { ActivityStore } from '../mcp/activity-store';
 
 export class HomeViewProvider implements vscode.WebviewViewProvider {
     public static readonly viewType = 'minecraft-debugger-home-panel';
@@ -14,19 +15,31 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
     private readonly _extensionUri: vscode.Uri;
     private _eventEmitter: EventEmitter;
     private _view?: vscode.WebviewView;
+    private _mcpActivityStore?: ActivityStore;
 
     constructor(extensionUri: vscode.Uri, eventEmitter: EventEmitter) {
         this._extensionUri = extensionUri;
         this._eventEmitter = eventEmitter;
     }
 
-    public setDebuggerStatus(isConnected: boolean, minecraftCapabilities: MinecraftCapabilities): void {
+    public setDebuggerStatus(
+        isConnected: boolean,
+        minecraftCapabilities: MinecraftCapabilities,
+        isListening: boolean,
+    ): void {
         this._view?.webview.postMessage({
             type: 'debugger-status',
             isConnected: isConnected,
+            isListening: isListening,
             supportsCommands: minecraftCapabilities.supportsCommands,
             supportsProfiler: minecraftCapabilities.supportsProfiler,
         });
+        this._eventEmitter.emit('debugger-status', isConnected, minecraftCapabilities, isListening);
+    }
+
+    public setMcpActivityStore(store: ActivityStore): void {
+        this._mcpActivityStore = store;
+        store.onChange(msg => this._view?.webview.postMessage(msg));
     }
 
     private _requestDebuggerStatus() {
@@ -68,7 +81,7 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
                 }
                 case 'run-minecraft-command': {
                     if (!message.command || message.command.trim() === '') {
-                        vscode.window.showErrorMessage('Minecraft Command Shortcut can not be empty.');
+                        vscode.window.showErrorMessage('Minecraft Command Shortcut cannot be empty.');
                         return;
                     }
                     this._eventEmitter.emit('run-minecraft-command', message.command);
@@ -88,6 +101,20 @@ export class HomeViewProvider implements vscode.WebviewViewProvider {
                 }
                 case 'request-debugger-status': {
                     this._requestDebuggerStatus();
+                    break;
+                }
+                case 'request-mcp-status': {
+                    if (this._mcpActivityStore) {
+                        this._view?.webview.postMessage({ type: 'mcp-replay', ...this._mcpActivityStore.snapshot() });
+                    }
+                    break;
+                }
+                case 'copy-mcp-config': {
+                    vscode.commands.executeCommand('minecraft-debugger.copyMcpConfig');
+                    break;
+                }
+                case 'show-mcp-settings': {
+                    vscode.commands.executeCommand('workbench.action.openSettings', 'minecraft-debugger.mcp');
                     break;
                 }
                 case 'browse-captures-base-path': {

@@ -35,7 +35,6 @@ jobs:
         persistCredentials: true
 
       - task: NodeTool@0
-        # Node 26 removed SlowBuffer, which vsce's Azure credential dependencies still use.
         displayName: 'Use Node.js 24.x'
         inputs:
           versionSpec: '24.x'

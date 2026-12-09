@@ -11,7 +11,6 @@ trigger:
 pr: none
 
 variables:
-  # Azure Resource Manager service connection whose identity has publish rights to the Marketplace publisher.
   - name: MarketplaceServiceConnection
     value: 'minecraft-debugger-publishing'
 

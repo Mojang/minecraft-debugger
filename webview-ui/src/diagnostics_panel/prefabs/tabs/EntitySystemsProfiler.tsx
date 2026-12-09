@@ -91,9 +91,11 @@ type OptionalEntityStats = {
     positionY?: number;
     positionZ?: number;
     dimension?: string;
+    parentEntityId?: string;
 };
 
-const OPTIONAL_ENTITY_STAT_IDS = ['position_x', 'position_y', 'position_z', 'dimension'] as const;
+const OPTIONAL_ENTITY_STAT_IDS = ['position_x', 'position_y', 'position_z', 'dimension', 'parent_entity_id'] as const;
+const ENTITY_CHILD_VALUE_COLUMN_MAPPING = [2, 1];
 
 function convertTimingValueFromNs(value: number, unit: TimingUnit): number {
     if (!Number.isFinite(value)) {
@@ -247,6 +249,17 @@ function resolveEcsColumn(eventId: string): number | undefined {
     }
 }
 
+function resolveEntityEcsColumn(eventId: string): number | undefined {
+    switch (eventId) {
+        case 'time_in_ns':
+            return 2;
+        case 'percent_of_total':
+            return 1;
+        default:
+            return undefined;
+    }
+}
+
 function resolveEntityTypeGroupKey(fullName: string): string {
     // Example fullName: "minecraft:entity_name<> (2:12345)"
     // First remove anything after the first '<'
@@ -257,7 +270,7 @@ function resolveEntityTypeGroupKey(fullName: string): string {
 }
 
 function extractEntityId(entityCategory: string): string | undefined {
-    const match = entityCategory.match(/[#:](\d+)\)\s*$/);
+    const match = entityCategory.trim().match(/(\d+)\)?\s*$/);
     return match?.[1];
 }
 
@@ -287,6 +300,26 @@ function resolveLatestStringEventValue(event: StatisticUpdatedMessage): string |
         for (let index = row.length - 1; index >= 0; index -= 1) {
             const value = row[index]?.trim();
             if (value && Number.isNaN(Number.parseFloat(value))) {
+                return value;
+            }
+        }
+    }
+
+    if (event.values.length > 0) {
+        return String(event.values[event.values.length - 1]);
+    }
+
+    return undefined;
+}
+
+function resolveLatestEventValueAsString(event: StatisticUpdatedMessage): string | undefined {
+    const rows = event.children_string_values || [];
+
+    for (let rowIndex = rows.length - 1; rowIndex >= 0; rowIndex -= 1) {
+        const row = rows[rowIndex];
+        for (let valueIndex = row.length - 1; valueIndex >= 0; valueIndex -= 1) {
+            const value = row[valueIndex]?.trim();
+            if (value) {
                 return value;
             }
         }
@@ -358,8 +391,7 @@ interface EntitySystemsTabConfig {
 export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefab {
     const content = ({ selectedClient, onRunCommand }: TabPrefabParams) => {
         const statGroupPrefix = config.statGroupPrefix(selectedClient);
-        const canCollectAuxiliaryStats =
-            config.dataSource === TabPrefabDataSource.Server || selectedClient.length > 0;
+        const canCollectAuxiliaryStats = config.dataSource === TabPrefabDataSource.Server || selectedClient.length > 0;
         useDebuggerRequestUpdates();
         const [lastRequestedCommand, setLastRequestedCommand] = useState<string>('');
         const [entityTimingUnit, setEntityTimingUnit] = useState<TimingUnit>('ms');
@@ -493,7 +525,6 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
                 setOptionalEntityStatsById(previousStats => {
                     const nextStats = new Map(previousStats);
                     const existing = nextStats.get(entityId) ?? {};
-
                     switch (event.id) {
                         case 'position_x': {
                             const numericValue = resolveLatestNumericEventValue(event);
@@ -524,6 +555,14 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
                             nextStats.set(entityId, {
                                 ...existing,
                                 dimension: dimensionValue,
+                            });
+                            break;
+                        }
+                        case 'parent_entity_id': {
+                            const parentEntityId = resolveLatestEventValueAsString(event);
+                            nextStats.set(entityId, {
+                                ...existing,
+                                parentEntityId: parentEntityId,
                             });
                             break;
                         }
@@ -593,7 +632,27 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
             [filterSelectionMode],
         );
 
-        const entityValueLabels = [getTimingColumnLabel(entityTimingUnit), '% Of Total'];
+        const entityTimeColumnLabel = getTimingColumnLabel(entityTimingUnit);
+        const entityValueLabels = [entityTimeColumnLabel.replace('Time', 'Total Time'), '% Of Total'];
+        const getEntityParentId = useCallback(
+            (rowCategory: string): string | undefined => {
+                const entityId = extractEntityId(rowCategory);
+                const parentEntityId = entityId
+                    ? optionalEntityStatsById.get(entityId)?.parentEntityId?.trim()
+                    : undefined;
+                return parentEntityId ? extractEntityId(parentEntityId) : undefined;
+            },
+            [optionalEntityStatsById],
+        );
+        const entityRowHierarchy = useMemo(
+            () => ({
+                getEntityId: extractEntityId,
+                getParentEntityId: getEntityParentId,
+                selfTimeColumnIndex: 2,
+                totalTimeColumnIndex: 0,
+            }),
+            [getEntityParentId],
+        );
         const systemValueLabels = [getTimingColumnLabel(systemTimingUnit), '% Of Total'];
         const selectedTrendDurationLabel =
             TREND_DURATION_OPTIONS.find(option => option.points === trendDurationPoints)?.label ?? 'Custom';
@@ -742,76 +801,90 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
             ): JSX.Element => {
                 const entityId = extractEntityId(row.category);
                 const optionalStats = entityId ? optionalEntityStatsById.get(entityId) : undefined;
+                const selfTime = Number(row.values[2] ?? 0);
                 const coordinates = [optionalStats?.positionX, optionalStats?.positionY, optionalStats?.positionZ];
                 const dimension = optionalStats?.dimension?.trim() ?? '';
                 const hasValidTeleportDestination =
                     selectedClient.trim().length > 0 &&
                     dimension.length > 0 &&
                     coordinates.every(value => typeof value === 'number' && Number.isFinite(value));
-                
+
                 // Teleports the selected client to this entity's dimension and coordinates if they are valid.
                 const teleportCommand = hasValidTeleportDestination
                     ? `/execute in ${dimension} run tp ${JSON.stringify(selectedClient)} ${coordinates.join(' ')}`
                     : undefined;
 
                 return (
-                    <div className="minecraft-entity-row-details">
-                        <div className="minecraft-entity-row-details-grid">
-                            <div className="minecraft-entity-row-details-item">
-                                <span className="minecraft-entity-row-details-label">Position X</span>
-                                <span className="minecraft-entity-row-details-value">
-                                    {formatOptionalCoordinate(optionalStats?.positionX)}
-                                </span>
+                    <details className="minecraft-entity-row-details-foldout" open>
+                        <summary>Extra Details</summary>
+                        <div className="minecraft-entity-row-details">
+                            <div className="minecraft-entity-row-details-grid">
+                                <div className="minecraft-entity-row-details-item">
+                                    <span className="minecraft-entity-row-details-label">Self Time</span>
+                                    <span className="minecraft-entity-row-details-value">
+                                        {formatTimingValue(selfTime, entityTimingUnit)}
+                                    </span>
+                                </div>
+                                <div className="minecraft-entity-row-details-item">
+                                    <span className="minecraft-entity-row-details-label">Position X</span>
+                                    <span className="minecraft-entity-row-details-value">
+                                        {formatOptionalCoordinate(optionalStats?.positionX)}
+                                    </span>
+                                </div>
+                                <div className="minecraft-entity-row-details-item">
+                                    <span className="minecraft-entity-row-details-label">Position Y</span>
+                                    <span className="minecraft-entity-row-details-value">
+                                        {formatOptionalCoordinate(optionalStats?.positionY)}
+                                    </span>
+                                </div>
+                                <div className="minecraft-entity-row-details-item">
+                                    <span className="minecraft-entity-row-details-label">Position Z</span>
+                                    <span className="minecraft-entity-row-details-value">
+                                        {formatOptionalCoordinate(optionalStats?.positionZ)}
+                                    </span>
+                                </div>
+                                <div className="minecraft-entity-row-details-item">
+                                    <span className="minecraft-entity-row-details-label">Dimension</span>
+                                    <span className="minecraft-entity-row-details-value">
+                                        {formatOptionalDimension(optionalStats?.dimension)}
+                                    </span>
+                                </div>
                             </div>
-                            <div className="minecraft-entity-row-details-item">
-                                <span className="minecraft-entity-row-details-label">Position Y</span>
-                                <span className="minecraft-entity-row-details-value">
-                                    {formatOptionalCoordinate(optionalStats?.positionY)}
-                                </span>
-                            </div>
-                            <div className="minecraft-entity-row-details-item">
-                                <span className="minecraft-entity-row-details-label">Position Z</span>
-                                <span className="minecraft-entity-row-details-value">
-                                    {formatOptionalCoordinate(optionalStats?.positionZ)}
-                                </span>
-                            </div>
-                            <div className="minecraft-entity-row-details-item">
-                                <span className="minecraft-entity-row-details-label">Dimension</span>
-                                <span className="minecraft-entity-row-details-value">
-                                    {formatOptionalDimension(optionalStats?.dimension)}
-                                </span>
-                            </div>
-                        </div>
-                        <VSCodeButton
-                            style={{ alignSelf: 'flex-start' }}
-                            disabled={!teleportCommand}
-                            title={teleportCommand ? undefined : 'Player name, entity dimension, or position is unavailable'}
-                            onClick={() => {
-                                if (teleportCommand) {
-                                    onRunCommand(teleportCommand);
+                            <VSCodeButton
+                                style={{ alignSelf: 'flex-start' }}
+                                disabled={!teleportCommand}
+                                title={
+                                    teleportCommand
+                                        ? undefined
+                                        : 'Player name, entity dimension, or position is unavailable'
                                 }
-                            }}
-                        >
-                            Teleport to Entity
-                        </VSCodeButton>
-                        <div className="minecraft-entity-row-details-chart">
-                            <div className="minecraft-entity-row-details-chart-title">
-                                Trend ({formatSparklineDurationFromPoints(context.sparklineTickRange)})
+                                onClick={() => {
+                                    if (teleportCommand) {
+                                        onRunCommand(teleportCommand);
+                                    }
+                                }}
+                            >
+                                Teleport to Entity
+                            </VSCodeButton>
+                            <div className="minecraft-entity-row-details-chart">
+                                <div className="minecraft-entity-row-details-chart-title">
+                                    Trend ({formatSparklineDurationFromPoints(context.sparklineTickRange)})
+                                </div>
+                                <SparklineCell
+                                    values={context.sparklineHistory}
+                                    width={400}
+                                    height={92}
+                                    formatValue={value => formatTimingValue(value, entityTimingUnit)}
+                                    displayedMin={context.sparklineDisplayedMin}
+                                    displayedMax={context.sparklineDisplayedMax}
+                                    showYAxisTicks={true}
+                                    yAxisTickCount={5}
+                                    yAxisLabelFormatter={value => formatTimingValue(value, entityTimingUnit)}
+                                    lineStrokeWidth={2}
+                                />
                             </div>
-                            <SparklineCell
-                                values={context.sparklineHistory}
-                                width={400}
-                                height={92}
-                                formatValue={value => formatTimingValue(value, entityTimingUnit)}
-                                displayedMin={context.sparklineDisplayedMin}
-                                displayedMax={context.sparklineDisplayedMax}
-                                showYAxisTicks={true}
-                                yAxisTickCount={5}
-                                yAxisLabelFormatter={value => formatTimingValue(value, entityTimingUnit)}
-                                lineStrokeWidth={2}
-                            />
                         </div>
-                    </div>
+                    </details>
                 );
             },
             [entityTimingUnit, optionalEntityStatsById, selectedClient, onRunCommand],
@@ -1043,6 +1116,8 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
                                     }
                                     keyLabel="Entity"
                                     valueLabels={entityValueLabels}
+                                    rowHierarchy={entityRowHierarchy}
+                                    childrenValueColumnMapping={ENTITY_CHILD_VALUE_COLUMN_MAPPING}
                                     displayMode={
                                         entityViewMode === 'grouped'
                                             ? MinecraftGroupedStatisticTableDisplayMode.Grouped
@@ -1055,7 +1130,7 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
                                     getGroupKey={resolveEntityTypeGroupKey}
                                     groupCountLabel="entities"
                                     defaultCollapsed={true}
-                                    defaultSortColumn="value_1"
+                                    defaultSortColumn="value_0"
                                     defaultSortOrder={MinecraftGroupedStatisticTableSortOrder.Descending}
                                     defaultSortType={MinecraftGroupedStatisticTableSortType.Numerical}
                                     statisticDataProvider={
@@ -1072,15 +1147,15 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
                                             valueScalar: 1,
                                         }),
                                     )}
-                                    nonConsolidatedColumnResolver={event => resolveEcsColumn(event.id)}
-                                    sparklineColumnIndex={0}
+                                    nonConsolidatedColumnResolver={event => resolveEntityEcsColumn(event.id)}
+                                    sparklineColumnIndex={2}
                                     sparklineTickRange={trendDurationPoints}
                                     sparklineValueFormatter={value => formatTimingValue(value, entityTimingUnit)}
                                     rowDetailsRenderer={
                                         ecsVersion >= ECS_VERSIONS.entityDetails ? renderEntityRowDetails : undefined
                                     }
                                     valueFormatter={(value, columnIndex) => {
-                                        // Timing column
+                                        // Timing columns
                                         if (columnIndex === 0) {
                                             return formatTimingValue(Number(value), entityTimingUnit);
                                         }

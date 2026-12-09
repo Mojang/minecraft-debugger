@@ -661,6 +661,16 @@ main {
   gap: 10px;
 }
 
+.minecraft-entity-row-details-foldout > summary {
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.minecraft-entity-row-details-foldout[open] > summary {
+  margin-bottom: 10px;
+}
+
 .minecraft-entity-row-details-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));

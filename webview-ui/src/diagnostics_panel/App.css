@@ -23,6 +23,26 @@ main {
   border-right: 1px solid var(--vscode-editorGroup-border);
 }
 
+.sidebar-toggle {
+  background: transparent;
+  border: none;
+  border-right: 1px solid var(--vscode-editorGroup-border);
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  padding: 8px 6px;
+  display: flex;
+  align-items: flex-start;
+}
+
+.vertical-tab-list[hidden] {
+  display: none;
+}
+
+.sidebar-toggle:hover {
+  background-color: var(--vscode-list-hoverBackground);
+  color: var(--vscode-list-hoverForeground);
+}
+
 .vertical-tab-row {
   display: flex;
   align-items: stretch;

@@ -2,7 +2,6 @@
 # then publishes the VSIX to the VS Code Marketplace (see release.config.js).
 
 trigger:
-  # Queue merges one at a time so concurrent semantic-release runs can't race on the same version.
   batch: true
   branches:
     include:

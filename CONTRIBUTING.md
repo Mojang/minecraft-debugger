@@ -11,7 +11,7 @@ Some examples of this are:
 - `feat(diagnostics): Added client-side statistics to the diagnostics view`
 - `chore: Added CONTRIBUTING.md`
 
-To see the current list of supported types, see [CI.yml](./.github/workflows/ci.yml#L13)'s 'Lint PR Title' task.
+To see the current list of supported types, see the [validate-pr-title](./.github/workflows/validate-pr-title.yml) workflow.
 
 # Tests
 

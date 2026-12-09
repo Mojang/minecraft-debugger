@@ -1,0 +1,50 @@
+# Builds the extension on main and, when there are releasable changes, packages a release candidate.
+# Runs without any credentials. Publishing is done by a separate, approval-gated release pipeline.
+
+trigger:
+  batch: true
+  branches:
+    include:
+      - main
+
+pr: none
+
+jobs:
+  - job: Build
+    displayName: 'Build release candidate'
+    timeoutInMinutes: 30
+
+    workspace:
+      clean: all
+
+    pool:
+      name: MC-Build-1ES-Linux
+      demands:
+        - ImageOverride -equals MC-Build-1ES-Image-Bedrock-Linux
+
+    steps:
+      - checkout: self
+        fetchDepth: 0
+        fetchTags: true
+        persistCredentials: false
+
+      - task: UseNode@1
+        displayName: 'Use Node.js 24.x'
+        inputs:
+          version: '24.x'
+
+      - script: npm run ci:all
+        displayName: 'Install dependencies'
+
+      - task: PowerShell@2
+        displayName: 'Create release candidate'
+        inputs:
+          pwsh: true
+          filePath: '.ado/scripts/New-ReleaseCandidate.ps1'
+          arguments: '-OutputDirectory "$(Build.ArtifactStagingDirectory)/release"'
+
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish release candidate'
+        inputs:
+          targetPath: '$(Build.ArtifactStagingDirectory)/release'
+          artifact: 'release'

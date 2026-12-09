@@ -2,17 +2,13 @@
 # .github/workflows/release.yml creates the GitHub release for each pushed tag, then this pipeline attaches its VSIX.
 
 trigger:
+  # Queue merges one at a time so concurrent semantic-release runs can't race on the same version.
+  batch: true
   branches:
     include:
       - main
 
 pr: none
-
-parameters:
-  - name: validateCredentials
-    displayName: 'Only validate credentials (does not release)'
-    type: boolean
-    default: false
 
 variables:
   # Azure Resource Manager service connection whose identity has publish rights to the Marketplace publisher.
@@ -63,100 +59,61 @@ jobs:
           Write-Host "##vso[task.setvariable variable=GitHubAuthorization;issecret=true]$authorization"
         displayName: 'Get GitHub credentials'
 
-      - ${{ if parameters.validateCredentials }}:
-          - task: AzureCLI@2
-            displayName: 'Validate Marketplace credentials'
-            inputs:
-              azureSubscription: ${{ variables.MarketplaceServiceConnection }}
-              scriptType: pscore
-              scriptLocation: inlineScript
-              inlineScript: |
-                $ErrorActionPreference = 'Stop'
+      # semantic-release pushes the tag using the checkout's persisted GitHub service connection credentials.
+      - task: AzureCLI@2
+        name: SemanticRelease
+        displayName: 'Publish release'
+        inputs:
+          azureSubscription: ${{ variables.MarketplaceServiceConnection }}
+          scriptType: pscore
+          scriptLocation: inlineScript
+          inlineScript: |
+            $ErrorActionPreference = 'Stop'
 
-                az account show --query '{tenant:tenantId, user:user.name}' -o table
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $existingTags = @(git tag --points-at HEAD --list 'v*')
+            $repositoryUrl = git remote get-url origin
 
-                # 499b84ac-... is the Azure DevOps resource that the Marketplace accepts tokens for.
-                az account get-access-token --resource 499b84ac-1321-427f-aa17-267ca6975798 --query expiresOn -o tsv | Out-Null
-                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-                Write-Host 'Acquired a Marketplace access token.'
-
-                npx vsce verify-pat --azure-credential $(MarketplacePublisher)
-                exit $LASTEXITCODE
-
-          - pwsh: |
-              git push --dry-run origin "HEAD:refs/tags/ado-credential-check"
+            npx semantic-release --repository-url $repositoryUrl
+            if ($LASTEXITCODE -ne 0) {
               exit $LASTEXITCODE
-            displayName: 'Validate GitHub tag push'
+            }
 
-          - pwsh: |
-              $headers = @{
-                  Authorization          = $env:GITHUB_AUTHORIZATION
-                  Accept                 = 'application/vnd.github+json'
-                  'X-GitHub-Api-Version' = '2022-11-28'
-              }
-              $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$(GitHubRepository)/releases?per_page=1" -Headers $headers
-              Write-Host "GitHub API access to $(GitHubRepository) succeeded (latest release: $($releases[0].tag_name))."
-            displayName: 'Validate GitHub release access'
-            env:
-              GITHUB_AUTHORIZATION: $(GitHubAuthorization)
+            $releaseTag = @(git tag --points-at HEAD --list 'v*') |
+              Where-Object { $existingTags -notcontains $_ } |
+              Select-Object -First 1
 
-      - ${{ else }}:
-          # semantic-release pushes the tag using the checkout's persisted GitHub service connection credentials.
-          - task: AzureCLI@2
-            name: SemanticRelease
-            displayName: 'Publish release'
-            inputs:
-              azureSubscription: ${{ variables.MarketplaceServiceConnection }}
-              scriptType: pscore
-              scriptLocation: inlineScript
-              inlineScript: |
-                $ErrorActionPreference = 'Stop'
+            if (-not $releaseTag) {
+              Write-Host 'No release was published.'
+              exit 0
+            }
 
-                $existingTags = @(git tag --points-at HEAD --list 'v*')
-                $repositoryUrl = git remote get-url origin
+            $vsixPath = Join-Path (Get-Location) "minecraft-debugger-$($releaseTag.TrimStart('v')).vsix"
+            if (-not (Test-Path $vsixPath)) {
+              throw "Expected VSIX was not found: $vsixPath"
+            }
 
-                npx semantic-release --repository-url $repositoryUrl
-                if ($LASTEXITCODE -ne 0) {
-                  exit $LASTEXITCODE
-                }
+            Write-Host "Published $releaseTag from $vsixPath"
+            Write-Host "##vso[task.setvariable variable=ReleaseTag]$releaseTag"
+            Write-Host "##vso[task.setvariable variable=VsixPath]$vsixPath"
+        env:
+          VSCE_AZURE_CREDENTIAL: true
 
-                $releaseTag = @(git tag --points-at HEAD --list 'v*') |
-                  Where-Object { $existingTags -notcontains $_ } |
-                  Select-Object -First 1
+      - task: PublishPipelineArtifact@1
+        displayName: 'Publish VSIX artifact'
+        condition: and(succeeded(), ne(variables['ReleaseTag'], ''))
+        inputs:
+          targetPath: '$(VsixPath)'
+          artifact: 'vsix'
 
-                if (-not $releaseTag) {
-                  Write-Host 'No release was published.'
-                  exit 0
-                }
-
-                $vsixPath = Join-Path (Get-Location) "minecraft-debugger-$($releaseTag.TrimStart('v')).vsix"
-                if (-not (Test-Path $vsixPath)) {
-                  throw "Expected VSIX was not found: $vsixPath"
-                }
-
-                Write-Host "Published $releaseTag from $vsixPath"
-                Write-Host "##vso[task.setvariable variable=ReleaseTag]$releaseTag"
-                Write-Host "##vso[task.setvariable variable=VsixPath]$vsixPath"
-            env:
-              VSCE_AZURE_CREDENTIAL: true
-
-          - task: PublishPipelineArtifact@1
-            displayName: 'Publish VSIX artifact'
-            condition: and(succeeded(), ne(variables['ReleaseTag'], ''))
-            inputs:
-              targetPath: '$(VsixPath)'
-              artifact: 'vsix'
-
-          - task: PowerShell@2
-            displayName: 'Attach VSIX to GitHub release'
-            condition: and(succeeded(), ne(variables['ReleaseTag'], ''))
-            inputs:
-              pwsh: true
-              filePath: '.ado/scripts/Add-GitHubReleaseAsset.ps1'
-              arguments: >-
-                -Repository '$(GitHubRepository)'
-                -Tag '$(ReleaseTag)'
-                -AssetPath '$(VsixPath)'
-            env:
-              GITHUB_AUTHORIZATION: $(GitHubAuthorization)
+      - task: PowerShell@2
+        displayName: 'Attach VSIX to GitHub release'
+        condition: and(succeeded(), ne(variables['ReleaseTag'], ''))
+        inputs:
+          pwsh: true
+          filePath: '.ado/scripts/Add-GitHubReleaseAsset.ps1'
+          arguments: >-
+            -Repository '$(GitHubRepository)'
+            -Tag '$(ReleaseTag)'
+            -AssetPath '$(VsixPath)'
+        env:
+          GITHUB_AUTHORIZATION: $(GitHubAuthorization)

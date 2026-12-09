@@ -49,7 +49,6 @@ jobs:
           filePath: '.ado/scripts/Get-GitHubToken.ps1'
           arguments: '-VariableName GitHubToken'
 
-      # semantic-release pushes the tag using the checkout's persisted credentials, and uses GITHUB_TOKEN for the release.
       - task: AzureCLI@2
         name: SemanticRelease
         displayName: 'Publish release'

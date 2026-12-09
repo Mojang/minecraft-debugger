@@ -1,8 +1,6 @@
 # Release Process
 This repository uses [semantic-release](https://github.com/semantic-release/semantic-release) for it's releases.  That means that any commit that goes into `main` will potentially trigger a release and contribute to the changelog.
 
-Releases are published by the Azure DevOps pipeline in [`.ado/release.yml`](.ado/release.yml). It pushes the version tag, creates the GitHub release with the VSIX attached, and then publishes that VSIX to the VS Code Marketplace.
-
 # Pull Request Guidelines
 Pull request titles must follow the [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) format.  
 

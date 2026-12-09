@@ -43,31 +43,12 @@ jobs:
       - script: npm run ci:all
         displayName: 'Install dependencies'
 
-      # Extract the GitHub service connection token that checkout persisted, for semantic-release's GitHub API calls.
-      - pwsh: |
-          $url = git remote get-url origin
-          $header = git config --get "http.$url.extraheader"
-          if ($LASTEXITCODE -ne 0 -or -not $header) {
-            throw "No persisted GitHub credentials found for $url. Is persistCredentials set on checkout?"
-          }
-
-          $authorization = ($header -ireplace '^AUTHORIZATION:\s*', '').Trim()
-          $scheme, $value = $authorization -split '\s+', 2
-          switch ($scheme) {
-            'basic' {
-              # "basic base64(<user>:<token>)"
-              $token = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($value)).Split(':', 2)[1]
-            }
-            { $_ -in 'bearer', 'token' } { $token = $value }
-            default { throw "Unsupported authorization scheme in persisted GitHub credentials: $scheme" }
-          }
-
-          if (-not $token) {
-            throw 'Could not read a token from the persisted GitHub credentials.'
-          }
-
-          Write-Host "##vso[task.setvariable variable=GitHubToken;issecret=true]$token"
+      - task: PowerShell@2
         displayName: 'Get GitHub credentials'
+        inputs:
+          pwsh: true
+          filePath: '.ado/scripts/Get-GitHubToken.ps1'
+          arguments: '-VariableName GitHubToken'
 
       # semantic-release pushes the tag using the checkout's persisted credentials, and uses GITHUB_TOKEN for the release.
       - task: AzureCLI@2
@@ -76,35 +57,8 @@ jobs:
         inputs:
           azureSubscription: ${{ variables.MarketplaceServiceConnection }}
           scriptType: pscore
-          scriptLocation: inlineScript
-          inlineScript: |
-            $ErrorActionPreference = 'Stop'
-
-            $existingTags = @(git tag --points-at HEAD --list 'v*')
-            $repositoryUrl = git remote get-url origin
-
-            npx semantic-release --repository-url $repositoryUrl
-            if ($LASTEXITCODE -ne 0) {
-              exit $LASTEXITCODE
-            }
-
-            $releaseTag = @(git tag --points-at HEAD --list 'v*') |
-              Where-Object { $existingTags -notcontains $_ } |
-              Select-Object -First 1
-
-            if (-not $releaseTag) {
-              Write-Host 'No release was published.'
-              exit 0
-            }
-
-            $vsixPath = Join-Path (Get-Location) "minecraft-debugger-$($releaseTag.TrimStart('v')).vsix"
-            if (-not (Test-Path $vsixPath)) {
-              throw "Expected VSIX was not found: $vsixPath"
-            }
-
-            Write-Host "Published $releaseTag from $vsixPath"
-            Write-Host "##vso[task.setvariable variable=ReleaseTag]$releaseTag"
-            Write-Host "##vso[task.setvariable variable=VsixPath]$vsixPath"
+          scriptLocation: scriptPath
+          scriptPath: '.ado/scripts/Invoke-SemanticRelease.ps1'
         env:
           GITHUB_TOKEN: $(GitHubToken)
           VSCE_AZURE_CREDENTIAL: true

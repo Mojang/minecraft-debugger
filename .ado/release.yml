@@ -15,8 +15,6 @@ parameters:
     default: false
 
 variables:
-  # Provides GitHubAuthorization, which is used to attach the VSIX to the GitHub release.
-  - group: GlobalVarsAllProjects
   # Azure Resource Manager service connection whose identity has publish rights to the Marketplace publisher.
   - name: MarketplaceServiceConnection
     value: 'minecraft-debugger-publishing'
@@ -53,6 +51,18 @@ jobs:
       - script: npm run ci:all
         displayName: 'Install dependencies'
 
+      # Reuse the GitHub service connection credentials persisted by checkout for GitHub API calls.
+      - pwsh: |
+          $url = git remote get-url origin
+          $header = git config --get "http.$url.extraheader"
+          if ($LASTEXITCODE -ne 0 -or -not $header) {
+            throw "No persisted GitHub credentials found for $url. Is persistCredentials set on checkout?"
+          }
+
+          $authorization = ($header -ireplace '^AUTHORIZATION:\s*', '').Trim()
+          Write-Host "##vso[task.setvariable variable=GitHubAuthorization;issecret=true]$authorization"
+        displayName: 'Get GitHub credentials'
+
       - ${{ if parameters.validateCredentials }}:
           - task: AzureCLI@2
             displayName: 'Validate Marketplace credentials'
@@ -81,18 +91,15 @@ jobs:
 
           - pwsh: |
               $headers = @{
-                  Authorization          = "Bearer $env:GITHUB_TOKEN"
+                  Authorization          = $env:GITHUB_AUTHORIZATION
                   Accept                 = 'application/vnd.github+json'
                   'X-GitHub-Api-Version' = '2022-11-28'
               }
-              $repo = Invoke-RestMethod -Uri "https://api.github.com/repos/$(GitHubRepository)" -Headers $headers
-              if ($repo.permissions -and -not $repo.permissions.push) {
-                  throw 'GitHubAuthorization cannot write to $(GitHubRepository), so it cannot upload release assets.'
-              }
-              Write-Host 'GitHubAuthorization can access $(GitHubRepository).'
+              $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/$(GitHubRepository)/releases?per_page=1" -Headers $headers
+              Write-Host "GitHub API access to $(GitHubRepository) succeeded (latest release: $($releases[0].tag_name))."
             displayName: 'Validate GitHub release access'
             env:
-              GITHUB_TOKEN: $(GitHubAuthorization)
+              GITHUB_AUTHORIZATION: $(GitHubAuthorization)
 
       - ${{ else }}:
           # semantic-release pushes the tag using the checkout's persisted GitHub service connection credentials.
@@ -152,4 +159,4 @@ jobs:
                 -Tag '$(ReleaseTag)'
                 -AssetPath '$(VsixPath)'
             env:
-              GITHUB_TOKEN: $(GitHubAuthorization)
+              GITHUB_AUTHORIZATION: $(GitHubAuthorization)

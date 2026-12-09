@@ -8,16 +8,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not $env:GITHUB_TOKEN) {
-    throw 'GITHUB_TOKEN is not set.'
+if (-not $env:GITHUB_AUTHORIZATION) {
+    throw 'GITHUB_AUTHORIZATION is not set.'
 }
 
 if (-not (Test-Path $AssetPath -PathType Leaf)) {
     throw "Release asset was not found: $AssetPath"
 }
 
+# GITHUB_AUTHORIZATION is a complete Authorization header value (for example, the checkout's persisted git credentials).
 $headers = @{
-    Authorization          = "Bearer $env:GITHUB_TOKEN"
+    Authorization          = $env:GITHUB_AUTHORIZATION
     Accept                 = 'application/vnd.github+json'
     'X-GitHub-Api-Version' = '2022-11-28'
 }

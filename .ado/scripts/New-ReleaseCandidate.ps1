@@ -45,7 +45,8 @@ try {
     git push --quiet $mirror "HEAD:refs/heads/$Branch" 'refs/tags/*:refs/tags/*'
 
     $env:GIT_CONFIG_COUNT = '1'
-    $env:GIT_CONFIG_KEY_0 = "url.$(([Uri]$mirror).AbsoluteUri).insteadOf"
+    # [Uri] casts treat Unix paths as relative, so request an absolute file URI explicitly.
+    $env:GIT_CONFIG_KEY_0 = "url.$([Uri]::new($mirror, [UriKind]::Absolute).AbsoluteUri).insteadOf"
     $env:GIT_CONFIG_VALUE_0 = $RepositoryUrl
 
     node (Join-Path $PSScriptRoot 'Get-NextRelease.mjs') $releaseFile $RepositoryUrl

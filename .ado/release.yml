@@ -1,8 +1,5 @@
 # Publishes the extension to the VS Code Marketplace and pushes the release tag back to GitHub.
 # .github/workflows/release.yml creates the GitHub release for each pushed tag, then this pipeline attaches its VSIX.
-#
-# Required pipeline variable (set in the Azure DevOps UI):
-#   AzureSubscription - Azure Resource Manager service connection with publish rights to the Marketplace publisher.
 
 trigger:
   branches:
@@ -20,6 +17,9 @@ parameters:
 variables:
   # Provides GitHubAuthorization, which is used to attach the VSIX to the GitHub release.
   - group: GlobalVarsAllProjects
+  # Azure Resource Manager service connection whose identity has publish rights to the Marketplace publisher.
+  - name: MarketplaceServiceConnection
+    value: 'minecraft-debugger-publishing'
   - name: GitHubRepository
     value: 'Mojang/minecraft-debugger'
   - name: MarketplacePublisher
@@ -56,7 +56,7 @@ jobs:
           - task: AzureCLI@2
             displayName: 'Validate Marketplace credentials'
             inputs:
-              azureSubscription: $(AzureSubscription)
+              azureSubscription: ${{ variables.MarketplaceServiceConnection }}
               scriptType: pscore
               scriptLocation: inlineScript
               inlineScript: |
@@ -99,7 +99,7 @@ jobs:
             name: SemanticRelease
             displayName: 'Publish release'
             inputs:
-              azureSubscription: $(AzureSubscription)
+              azureSubscription: ${{ variables.MarketplaceServiceConnection }}
               scriptType: pscore
               scriptLocation: inlineScript
               inlineScript: |

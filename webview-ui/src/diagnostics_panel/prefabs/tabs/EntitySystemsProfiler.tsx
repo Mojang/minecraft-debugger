@@ -66,6 +66,7 @@ type TrendDurationOption = { label: string; points: number };
 
 const UNCATEGORIZED_SYSTEM_GROUP = 'INVALID CATEGORY';
 const DEFAULT_TREND_DURATION_POINTS = 100;
+const ENTITY_STALE_ROW_RETENTION_MS = 30_000;
 const TREND_DURATION_OPTIONS: ReadonlyArray<TrendDurationOption> = [
     { label: '15 seconds', points: 25 },
     { label: '30 seconds', points: 50 },
@@ -1118,6 +1119,7 @@ export function createEntitySystemsTab(config: EntitySystemsTabConfig): TabPrefa
                                     valueLabels={entityValueLabels}
                                     rowHierarchy={entityRowHierarchy}
                                     childrenValueColumnMapping={ENTITY_CHILD_VALUE_COLUMN_MAPPING}
+                                    staleRowRetentionMs={ENTITY_STALE_ROW_RETENTION_MS}
                                     displayMode={
                                         entityViewMode === 'grouped'
                                             ? MinecraftGroupedStatisticTableDisplayMode.Grouped

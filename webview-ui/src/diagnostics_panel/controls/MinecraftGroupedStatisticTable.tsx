@@ -34,6 +34,8 @@ export type GroupedStatisticTableRow = {
     category: string;
     values: (string | number)[];
     time: number;
+    isStale?: boolean;
+    staleRemainingMs?: number;
 };
 
 type SparklineNormalizationBounds = {
@@ -74,6 +76,18 @@ export type GroupedStatisticTableRowDetailsRenderer = (
 ) => JSX.Element;
 
 type NonConsolidatedColumnResolver = (event: StatisticUpdatedMessage, valueLabels: string[]) => number | undefined;
+
+type GroupedStatisticTableRowHierarchy = {
+    getEntityId: (rowCategory: string) => string | undefined;
+    getParentEntityId: (rowCategory: string) => string | undefined;
+    selfTimeColumnIndex: number;
+    totalTimeColumnIndex: number;
+};
+
+type HierarchicalTableRow = {
+    row: GroupedStatisticTableRow;
+    depth: number;
+};
 
 export type MinecraftGroupedStatisticTableSelectionSnapshot = {
     selectedGroupKeys: string[];
@@ -123,6 +137,9 @@ type MinecraftGroupedStatisticTableProps = {
     sparklineTickRange?: number;
     sparklineValueFormatter?: (value: number) => string;
     rowDetailsRenderer?: GroupedStatisticTableRowDetailsRenderer;
+    rowHierarchy?: GroupedStatisticTableRowHierarchy;
+    childrenValueColumnMapping?: number[];
+    staleRowRetentionMs?: number;
 };
 
 const sortOrderOptions = [
@@ -390,6 +407,7 @@ function processChildrenStringValues(
     prettifyNames: boolean,
     eventTime: number,
     observedCategories?: Set<string>,
+    valueColumnMapping?: number[],
 ): void {
     childrenStringValues.forEach(childRow => {
         // The first childRow value is the rowName,
@@ -400,16 +418,18 @@ function processChildrenStringValues(
         }
 
         const rowName = childRow[0];
-        const values: (string | number)[] = [];
+        const values: (string | number)[] = Array(valueLabels.length).fill('');
 
         for (let i = 1; i < childRow.length; i += 1) {
+            const valueIndex = i - 1;
+            const targetColumn = valueColumnMapping ? valueColumnMapping[valueIndex] : valueIndex;
+            if (targetColumn === undefined) {
+                continue;
+            }
+
             const rawValue = childRow[i];
             const numericValue = parseFloat(rawValue);
-            values.push(isNaN(numericValue) ? rawValue : numericValue);
-        }
-
-        while (values.length < valueLabels.length) {
-            values.push('');
+            values[targetColumn] = isNaN(numericValue) ? rawValue : numericValue;
         }
 
         const cleanRowName = prettifyNames
@@ -461,6 +481,9 @@ const MinecraftGroupedStatisticTable = forwardRef<
         sparklineTickRange = 0,
         sparklineValueFormatter,
         rowDetailsRenderer,
+        rowHierarchy,
+        childrenValueColumnMapping,
+        staleRowRetentionMs,
     }: MinecraftGroupedStatisticTableProps,
     ref,
 ): JSX.Element {
@@ -490,11 +513,149 @@ const MinecraftGroupedStatisticTable = forwardRef<
     const nonConsolidatedTickCounterRef = useRef(0);
     const nonConsolidatedLastEventTimeRef = useRef<number | undefined>(undefined);
     const nonConsolidatedLastSeenTickByCategoryRef = useRef<Map<string, number>>(new Map());
+    const staleSinceByCategoryRef = useRef<Map<string, number>>(new Map());
+    const stalePauseStartedAtByCategoryRef = useRef<Map<string, number>>(new Map());
+    const pinnedEntityCategoriesRef = useRef<Set<string>>(new Set());
     const rowHistoryRef = useRef<Map<string, number[]>>(new Map());
     const rowHistoryMissingTickCountRef = useRef<Map<string, number>>(new Map());
     const sparklineBoundsRef = useRef<Map<string, SparklineNormalizationBounds>>(new Map());
+    const [expandedHierarchyRows, setExpandedHierarchyRows] = useState<Set<string>>(new Set());
     const isGroupedMode = displayMode === MinecraftGroupedStatisticTableDisplayMode.Grouped;
     const groupKeyResolver = getGroupKey ?? ((rowCategory: string) => rowCategory);
+
+    const hierarchy = useMemo(() => {
+        if (!rowHierarchy) {
+            return undefined;
+        }
+
+        const rowsByCategory = new Map(data.map(row => [row.category, row]));
+        const parentByCategory = new Map<string, string>();
+        const childrenByCategory = new Map<string, string[]>();
+        const categoryByEntityId = new Map<string, string>();
+
+        data.forEach(row => {
+            const entityId = rowHierarchy.getEntityId(row.category);
+            if (entityId) {
+                categoryByEntityId.set(entityId, row.category);
+            }
+        });
+
+        data.forEach(row => {
+            const parentEntityId = rowHierarchy.getParentEntityId(row.category);
+            const parentCategory = parentEntityId ? categoryByEntityId.get(parentEntityId) : undefined;
+            if (!parentCategory || parentCategory === row.category || !rowsByCategory.has(parentCategory)) {
+                return;
+            }
+
+            parentByCategory.set(row.category, parentCategory);
+            const siblings = childrenByCategory.get(parentCategory) ?? [];
+            siblings.push(row.category);
+            childrenByCategory.set(parentCategory, siblings);
+        });
+
+        const compareHierarchyRows = (leftCategory: string, rightCategory: string): number => {
+            const left = rowsByCategory.get(leftCategory);
+            const right = rowsByCategory.get(rightCategory);
+            if (!left || !right) {
+                return leftCategory.localeCompare(rightCategory);
+            }
+
+            const compareValue = compareRows(left, right, selectedSortType, selectedSortColumn, valueLabels.length);
+            const orderedCompareValue = applySortOrder(compareValue, selectedSortOrder);
+            return orderedCompareValue === 0 ? left.category.localeCompare(right.category) : orderedCompareValue;
+        };
+
+        childrenByCategory.forEach(children => children.sort(compareHierarchyRows));
+        const rootCategories = data
+            .map(row => row.category)
+            .filter(category => !parentByCategory.has(category))
+            .sort(compareHierarchyRows);
+        const visitedCategories = new Set<string>();
+        const rootCategoryByCategory = new Map<string, string>();
+        const orderedRows: HierarchicalTableRow[] = [];
+
+        const visit = (category: string, depth: number, rootCategory: string): void => {
+            if (visitedCategories.has(category)) {
+                return;
+            }
+
+            visitedCategories.add(category);
+            rootCategoryByCategory.set(category, rootCategory);
+            const row = rowsByCategory.get(category);
+            if (row) {
+                orderedRows.push({ row, depth });
+            }
+
+            (childrenByCategory.get(category) ?? []).forEach(childCategory => {
+                visit(childCategory, depth + 1, rootCategory);
+            });
+        };
+
+        rootCategories.forEach(category => visit(category, 0, category));
+        data.forEach(row => {
+            if (!visitedCategories.has(row.category)) {
+                visit(row.category, 0, row.category);
+            }
+        });
+
+        const totalTimeByCategory = new Map<string, number>();
+        const resolveTotalTime = (category: string, path: Set<string>): number => {
+            const cachedTotal = totalTimeByCategory.get(category);
+            if (cachedTotal !== undefined) {
+                return cachedTotal;
+            }
+            if (path.has(category)) {
+                return 0;
+            }
+
+            const row = rowsByCategory.get(category);
+            const selfTime = getNumericValue(row?.values[rowHierarchy.selfTimeColumnIndex] ?? 0) ?? 0;
+            const nextPath = new Set(path);
+            nextPath.add(category);
+            const totalTime =
+                selfTime +
+                (childrenByCategory.get(category) ?? []).reduce(
+                    (total, childCategory) => total + resolveTotalTime(childCategory, nextPath),
+                    0,
+                );
+            totalTimeByCategory.set(category, totalTime);
+            return totalTime;
+        };
+
+        const displayRows = data.map(row => {
+            const values = [...row.values];
+            values[rowHierarchy.totalTimeColumnIndex] = resolveTotalTime(row.category, new Set());
+            return { ...row, values };
+        });
+
+        const groupKeyByCategory = new Map<string, string>();
+        rootCategoryByCategory.forEach((rootCategory, category) => {
+            groupKeyByCategory.set(category, groupKeyResolver(rootCategory));
+        });
+
+        return {
+            parentByCategory,
+            childrenByCategory,
+            orderedRows,
+            rootCategories: new Set(orderedRows.filter(row => row.depth === 0).map(row => row.row.category)),
+            displayRows,
+            groupKeyByCategory,
+        };
+    }, [
+        data,
+        groupKeyResolver,
+        rowHierarchy,
+        selectedSortColumn,
+        selectedSortOrder,
+        selectedSortType,
+        valueLabels.length,
+    ]);
+
+    const resolveRowGroupKey = useCallback(
+        (rowCategory: string): string =>
+            hierarchy?.groupKeyByCategory.get(rowCategory) ?? groupKeyResolver(rowCategory),
+        [groupKeyResolver, hierarchy],
+    );
 
     const getSmoothedSparklineBounds = useCallback(
         (seriesKey: string, history: number[]): SparklineNormalizationBounds => {
@@ -516,8 +677,8 @@ const MinecraftGroupedStatisticTable = forwardRef<
     const groupedRowsByKey = useMemo((): Map<string, GroupedStatisticTableRow[]> => {
         const groupedRows = new Map<string, GroupedStatisticTableRow[]>();
 
-        data.forEach(row => {
-            const groupKey = groupKeyResolver(row.category);
+        (hierarchy?.displayRows ?? data).forEach(row => {
+            const groupKey = resolveRowGroupKey(row.category);
             const existing = groupedRows.get(groupKey);
 
             if (existing) {
@@ -529,7 +690,7 @@ const MinecraftGroupedStatisticTable = forwardRef<
         });
 
         return groupedRows;
-    }, [data, groupKeyResolver]);
+    }, [data, hierarchy, resolveRowGroupKey]);
 
     const rowKeysByGroup = useMemo((): Map<string, string[]> => {
         const rowKeys = new Map<string, string[]>();
@@ -621,13 +782,70 @@ const MinecraftGroupedStatisticTable = forwardRef<
         });
     }, []);
 
-    const onTogglePinnedRow = useCallback((groupKey: string, rowCategory: string): void => {
-        const rowPinKey = getRowPinKey(groupKey, rowCategory);
+    const onTogglePinnedRow = useCallback(
+        (groupKey: string, rowCategory: string): void => {
+            const rowPinKey = getRowPinKey(groupKey, rowCategory);
+            const isPinned = pinnedRows.has(rowPinKey);
+            const categoriesToPin = isPinned ? [] : [rowCategory];
 
-        setPinnedRows(previousPinnedRows => {
-            return handleSetToggle(previousPinnedRows, rowPinKey);
-        });
-    }, []);
+            if (!isPinned) {
+                const visitedCategories = new Set(categoriesToPin);
+                const addChildren = (parentCategory: string): void => {
+                    (hierarchy?.childrenByCategory.get(parentCategory) ?? []).forEach(childCategory => {
+                        if (visitedCategories.has(childCategory)) {
+                            return;
+                        }
+
+                        visitedCategories.add(childCategory);
+                        categoriesToPin.push(childCategory);
+                        addChildren(childCategory);
+                    });
+                };
+                addChildren(rowCategory);
+            }
+
+            if (staleRowRetentionMs !== undefined) {
+                const now = Date.now();
+                const updateStalePin = (category: string, shouldPin: boolean): void => {
+                    const staleSince = staleSinceByCategoryRef.current.get(category);
+                    const pauseStartedAt = stalePauseStartedAtByCategoryRef.current.get(category);
+
+                    if (shouldPin) {
+                        pinnedEntityCategoriesRef.current.add(category);
+                        if (staleSince !== undefined && pauseStartedAt === undefined) {
+                            stalePauseStartedAtByCategoryRef.current.set(category, now);
+                        }
+                        return;
+                    }
+
+                    pinnedEntityCategoriesRef.current.delete(category);
+                    if (staleSince !== undefined && pauseStartedAt !== undefined) {
+                        staleSinceByCategoryRef.current.set(category, staleSince + now - pauseStartedAt);
+                        stalePauseStartedAtByCategoryRef.current.delete(category);
+                    }
+                };
+
+                if (isPinned) {
+                    updateStalePin(rowCategory, false);
+                } else {
+                    categoriesToPin.forEach(category => updateStalePin(category, true));
+                }
+            }
+
+            setPinnedRows(previousPinnedRows => {
+                const updated = new Set(previousPinnedRows);
+                if (isPinned) {
+                    updated.delete(rowPinKey);
+                } else {
+                    categoriesToPin.forEach(category => {
+                        updated.add(getRowPinKey(resolveRowGroupKey(category), category));
+                    });
+                }
+                return updated;
+            });
+        },
+        [hierarchy, pinnedRows, resolveRowGroupKey, staleRowRetentionMs],
+    );
 
     const onToggleSelectedGroup = useCallback(
         (groupKey: string): void => {
@@ -726,15 +944,31 @@ const MinecraftGroupedStatisticTable = forwardRef<
         [selectedGroups],
     );
 
-    const onToggleExpandedRow = useCallback(
-        (groupKey: string, rowCategory: string): void => {
+    const onToggleRowContent = useCallback(
+        (groupKey: string, rowCategory: string, isExpanded: boolean): void => {
             const expansionKey = getRowDetailExpansionKey(groupKey, rowCategory);
 
             setExpandedRows(previousExpandedRows => {
-                return handleSetToggle(previousExpandedRows, expansionKey);
+                const updated = new Set(previousExpandedRows);
+                if (isExpanded) {
+                    updated.delete(expansionKey);
+                } else {
+                    updated.add(expansionKey);
+                }
+                return updated;
+            });
+
+            setExpandedHierarchyRows(previousExpandedRows => {
+                const updated = new Set(previousExpandedRows);
+                if (isExpanded) {
+                    updated.delete(rowCategory);
+                } else {
+                    updated.add(rowCategory);
+                }
+                return updated;
             });
         },
-        [handleSetToggle],
+        [],
     );
 
     const selectionSnapshot = useMemo((): MinecraftGroupedStatisticTableSelectionSnapshot => {
@@ -864,6 +1098,7 @@ const MinecraftGroupedStatisticTable = forwardRef<
                             category: previousRow.category,
                             values: [...previousRow.values],
                             time: previousRow.time,
+                            isStale: previousRow.isStale,
                         });
                     });
                 }
@@ -890,9 +1125,59 @@ const MinecraftGroupedStatisticTable = forwardRef<
                         prettifyNames,
                         event.time || Date.now(),
                         observedCategories,
+                        childrenValueColumnMapping,
                     );
 
+                    if (staleRowRetentionMs !== undefined) {
+                        const now = Date.now();
+                        const staleSinceByCategory = staleSinceByCategoryRef.current;
+                        const stalePauseStartedAtByCategory = stalePauseStartedAtByCategoryRef.current;
+
+                        previousState.forEach(previousRow => {
+                            if (observedCategories.has(previousRow.category)) {
+                                staleSinceByCategory.delete(previousRow.category);
+                                stalePauseStartedAtByCategory.delete(previousRow.category);
+                                return;
+                            }
+
+                            const previousStaleSince = staleSinceByCategory.get(previousRow.category);
+                            const staleSince = previousStaleSince ?? now;
+                            staleSinceByCategory.set(previousRow.category, staleSince);
+                            if (
+                                previousStaleSince === undefined &&
+                                pinnedEntityCategoriesRef.current.has(previousRow.category)
+                            ) {
+                                stalePauseStartedAtByCategory.set(previousRow.category, now);
+                            }
+
+                            const pauseStartedAt = stalePauseStartedAtByCategory.get(previousRow.category);
+                            const effectiveNow = pauseStartedAt ?? now;
+                            const remainingMs = staleRowRetentionMs - (effectiveNow - staleSince);
+                            if (remainingMs <= 0 && pauseStartedAt === undefined) {
+                                staleSinceByCategory.delete(previousRow.category);
+                                stalePauseStartedAtByCategory.delete(previousRow.category);
+                                pinnedEntityCategoriesRef.current.delete(previousRow.category);
+                                return;
+                            }
+
+                            categoryMap.set(previousRow.category, {
+                                ...previousRow,
+                                isStale: true,
+                                staleRemainingMs: Math.max(0, remainingMs),
+                            });
+                        });
+
+                        observedCategories.forEach(category => {
+                            staleSinceByCategory.delete(category);
+                            stalePauseStartedAtByCategory.delete(category);
+                        });
+                    }
+
                     categoryMap.forEach((row, category) => {
+                        if (row.isStale) {
+                            return;
+                        }
+
                         const value = row.values[sparklineColumnIndex];
                         if (typeof value === 'number') {
                             const history = rowHistoryRef.current.get(category) ?? [];
@@ -935,6 +1220,8 @@ const MinecraftGroupedStatisticTable = forwardRef<
                                 existing.values.push(0);
                             }
 
+                            existing.isStale = false;
+                            delete existing.staleRemainingMs;
                             const targetColumn = valueColumnIndex as number;
                             existing.values[targetColumn] = stat.absoluteValue;
                             existing.time = Math.max(existing.time, stat.time);
@@ -973,15 +1260,26 @@ const MinecraftGroupedStatisticTable = forwardRef<
                             prettifyNames,
                             event.time || Date.now(),
                             observedCategories,
+                            childrenValueColumnMapping,
                         );
                     }
 
                     const lastSeenByCategory = nonConsolidatedLastSeenTickByCategoryRef.current;
+                    const staleSinceByCategory = staleSinceByCategoryRef.current;
+                    const stalePauseStartedAtByCategory = stalePauseStartedAtByCategoryRef.current;
 
                     observedCategories.forEach(category => {
                         lastSeenByCategory.set(category, currentTickCounter);
+                        staleSinceByCategory.delete(category);
+                        stalePauseStartedAtByCategory.delete(category);
+                        const row = categoryMap.get(category);
+                        if (row) {
+                            row.isStale = false;
+                            delete row.staleRemainingMs;
+                        }
                     });
 
+                    const now = Date.now();
                     categoryMap.forEach((_, rowCategory) => {
                         if (observedCategories.has(rowCategory)) {
                             return;
@@ -995,8 +1293,38 @@ const MinecraftGroupedStatisticTable = forwardRef<
                         }
 
                         if (currentTickCounter - lastSeenEvent >= NON_CONSOLIDATED_STALE_TICK_THRESHOLD) {
-                            categoryMap.delete(rowCategory);
-                            lastSeenByCategory.delete(rowCategory);
+                            if (staleRowRetentionMs === undefined) {
+                                categoryMap.delete(rowCategory);
+                                lastSeenByCategory.delete(rowCategory);
+                                return;
+                            }
+
+                            const previousStaleSince = staleSinceByCategory.get(rowCategory);
+                            const staleSince = previousStaleSince ?? now;
+                            staleSinceByCategory.set(rowCategory, staleSince);
+                            if (
+                                previousStaleSince === undefined &&
+                                pinnedEntityCategoriesRef.current.has(rowCategory)
+                            ) {
+                                stalePauseStartedAtByCategory.set(rowCategory, now);
+                            }
+
+                            const pauseStartedAt = stalePauseStartedAtByCategory.get(rowCategory);
+                            const effectiveNow = pauseStartedAt ?? now;
+                            const remainingMs = staleRowRetentionMs - (effectiveNow - staleSince);
+                            if (remainingMs <= 0 && pauseStartedAt === undefined) {
+                                categoryMap.delete(rowCategory);
+                                lastSeenByCategory.delete(rowCategory);
+                                staleSinceByCategory.delete(rowCategory);
+                                stalePauseStartedAtByCategory.delete(rowCategory);
+                                pinnedEntityCategoriesRef.current.delete(rowCategory);
+                            } else {
+                                const staleRow = categoryMap.get(rowCategory);
+                                if (staleRow) {
+                                    staleRow.isStale = true;
+                                    staleRow.staleRemainingMs = Math.max(0, remainingMs);
+                                }
+                            }
                         }
                     });
                 }
@@ -1016,20 +1344,90 @@ const MinecraftGroupedStatisticTable = forwardRef<
     }, [
         nonConsolidatedColumnResolver,
         prettifyNames,
+        childrenValueColumnMapping,
         sparklineColumnIndex,
         sparklineTickRange,
         statisticDataProvider,
         statisticResolver,
+        staleRowRetentionMs,
         valueLabels,
     ]);
+
+    useEffect(() => {
+        if (staleRowRetentionMs === undefined) {
+            return;
+        }
+
+        const intervalId = window.setInterval(() => {
+            const now = Date.now();
+
+            setData(previousData => {
+                let hasChanged = false;
+                const nextData: GroupedStatisticTableRow[] = [];
+
+                previousData.forEach(row => {
+                    if (!row.isStale) {
+                        nextData.push(row);
+                        return;
+                    }
+
+                    const staleSinceByCategory = staleSinceByCategoryRef.current;
+                    let staleSince = staleSinceByCategory.get(row.category);
+                    if (staleSince === undefined) {
+                        nextData.push(row);
+                        return;
+                    }
+
+                    const stalePauseStartedAtByCategory = stalePauseStartedAtByCategoryRef.current;
+                    let pauseStartedAt = stalePauseStartedAtByCategory.get(row.category);
+                    const isPinned = pinnedEntityCategoriesRef.current.has(row.category);
+
+                    if (isPinned && pauseStartedAt === undefined) {
+                        pauseStartedAt = now;
+                        stalePauseStartedAtByCategory.set(row.category, pauseStartedAt);
+                    } else if (!isPinned && pauseStartedAt !== undefined) {
+                        staleSince += now - pauseStartedAt;
+                        staleSinceByCategory.set(row.category, staleSince);
+                        stalePauseStartedAtByCategory.delete(row.category);
+                        pauseStartedAt = undefined;
+                    }
+
+                    const effectiveNow = pauseStartedAt ?? now;
+                    const remainingMs = staleRowRetentionMs - (effectiveNow - staleSince);
+                    if (remainingMs <= 0 && !isPinned) {
+                        staleSinceByCategory.delete(row.category);
+                        stalePauseStartedAtByCategory.delete(row.category);
+                        nonConsolidatedLastSeenTickByCategoryRef.current.delete(row.category);
+                        pinnedEntityCategoriesRef.current.delete(row.category);
+                        hasChanged = true;
+                        return;
+                    }
+
+                    const displayedRemainingMs = Math.ceil(Math.max(0, remainingMs) / 1000) * 1000;
+                    if (row.staleRemainingMs !== displayedRemainingMs) {
+                        nextData.push({ ...row, staleRemainingMs: displayedRemainingMs });
+                        hasChanged = true;
+                        return;
+                    }
+
+                    nextData.push(row);
+                });
+
+                return hasChanged ? nextData : previousData;
+            });
+        }, 1000);
+
+        return () => window.clearInterval(intervalId);
+    }, [staleRowRetentionMs]);
 
     useEffect(() => {
         const validGroupKeys = new Set<string>();
         const validRowKeys = new Set<string>();
         const validExpandedRowKeys = new Set<string>();
+        const validHierarchyRowKeys = new Set(data.map(row => row.category));
 
         data.forEach(row => {
-            const groupKey = groupKeyResolver(row.category);
+            const groupKey = resolveRowGroupKey(row.category);
             validGroupKeys.add(groupKey);
             validRowKeys.add(getRowPinKey(groupKey, row.category));
             validExpandedRowKeys.add(getRowDetailExpansionKey(groupKey, row.category));
@@ -1075,6 +1473,10 @@ const MinecraftGroupedStatisticTable = forwardRef<
             return handleUpdateSet(previousExpandedRows, validExpandedRowKeys);
         });
 
+        setExpandedHierarchyRows(previousExpandedRows => {
+            return handleUpdateSet(previousExpandedRows, validHierarchyRowKeys);
+        });
+
         const validCategories = new Set(data.map(row => row.category));
         validCategories.forEach(category => {
             rowHistoryMissingTickCountRef.current.delete(category);
@@ -1105,7 +1507,7 @@ const MinecraftGroupedStatisticTable = forwardRef<
                 sparklineBoundsRef.current.delete(seriesKey);
             }
         });
-    }, [data, groupKeyResolver]);
+    }, [data, resolveRowGroupKey]);
 
     useEffect(() => {
         if (sparklineColumnIndex !== undefined) {
@@ -1155,23 +1557,9 @@ const MinecraftGroupedStatisticTable = forwardRef<
             return [];
         }
 
-        const groups = new Map<string, GroupedStatisticTableRow[]>();
-
-        data.forEach(dataPoint => {
-            const groupKey = groupKeyResolver(dataPoint.category);
-            const existingGroup = groups.get(groupKey);
-
-            if (!existingGroup) {
-                groups.set(groupKey, [dataPoint]);
-                return;
-            }
-
-            existingGroup.push(dataPoint);
-        });
-
         const groupedRows: GroupedStatisticTableGroup[] = [];
 
-        groups.forEach((groupRows, groupKey) => {
+        groupedRowsByKey.forEach((groupRows, groupKey) => {
             const sortedRows = [...groupRows].sort((left, right) => {
                 const compareValue = compareRows(left, right, selectedSortType, selectedSortColumn, valueLabels.length);
                 const orderedCompareValue = applySortOrder(compareValue, selectedSortOrder);
@@ -1254,9 +1642,8 @@ const MinecraftGroupedStatisticTable = forwardRef<
 
         return groupedRows;
     }, [
-        data,
         groupColumnAggregations,
-        groupKeyResolver,
+        groupedRowsByKey,
         isGroupedMode,
         selectedSortColumn,
         selectedSortOrder,
@@ -1285,11 +1672,15 @@ const MinecraftGroupedStatisticTable = forwardRef<
             return [];
         }
 
+        if (hierarchy) {
+            return hierarchy.orderedRows.map(({ row }) => row);
+        }
+
         const rows = [...data];
 
         rows.sort((left, right) => {
-            const leftGroupKey = groupKeyResolver(left.category);
-            const rightGroupKey = groupKeyResolver(right.category);
+            const leftGroupKey = resolveRowGroupKey(left.category);
+            const rightGroupKey = resolveRowGroupKey(right.category);
             const leftPinned = pinnedRows.has(getRowPinKey(leftGroupKey, left.category));
             const rightPinned = pinnedRows.has(getRowPinKey(rightGroupKey, right.category));
 
@@ -1306,9 +1697,10 @@ const MinecraftGroupedStatisticTable = forwardRef<
         return rows;
     }, [
         data,
-        groupKeyResolver,
+        hierarchy,
         isGroupedMode,
         pinnedRows,
+        resolveRowGroupKey,
         selectedSortColumn,
         selectedSortOrder,
         selectedSortType,
@@ -1328,6 +1720,57 @@ const MinecraftGroupedStatisticTable = forwardRef<
             return value;
         },
         [valueFormatter],
+    );
+
+    const getVisibleHierarchicalRows = useCallback(
+        (groupKey: string | undefined, allowedRows?: GroupedStatisticTableRow[]): HierarchicalTableRow[] => {
+            if (!hierarchy) {
+                return (allowedRows ?? data).map(row => ({ row, depth: 0 }));
+            }
+
+            const allowedCategories = new Set((allowedRows ?? hierarchy.displayRows).map(row => row.category));
+            const rowsByCategory = new Map(hierarchy.displayRows.map(row => [row.category, row]));
+            const visibleRows: HierarchicalTableRow[] = [];
+            const visitedCategories = new Set<string>();
+
+            const isInGroup = (category: string): boolean =>
+                groupKey === undefined || hierarchy.groupKeyByCategory.get(category) === groupKey;
+            const visit = (category: string, depth: number): void => {
+                if (visitedCategories.has(category) || !allowedCategories.has(category) || !isInGroup(category)) {
+                    return;
+                }
+
+                visitedCategories.add(category);
+                const row = rowsByCategory.get(category);
+                if (row) {
+                    visibleRows.push({ row, depth });
+                }
+
+                if (!expandedHierarchyRows.has(category)) {
+                    return;
+                }
+
+                (hierarchy.childrenByCategory.get(category) ?? []).forEach(childCategory => {
+                    visit(childCategory, depth + 1);
+                });
+            };
+
+            hierarchy.orderedRows.forEach(({ row }) => {
+                const parentCategory = hierarchy.parentByCategory.get(row.category);
+                if (
+                    isInGroup(row.category) &&
+                    allowedCategories.has(row.category) &&
+                    (hierarchy.rootCategories.has(row.category) ||
+                        !parentCategory ||
+                        !allowedCategories.has(parentCategory))
+                ) {
+                    visit(row.category, 0);
+                }
+            });
+
+            return visibleRows;
+        },
+        [data, expandedHierarchyRows, hierarchy],
     );
 
     useEffect(() => {
@@ -1363,20 +1806,35 @@ const MinecraftGroupedStatisticTable = forwardRef<
         (sparklineColumnIndex !== undefined ? 1 : 0) +
         (rowAction ? 1 : 0);
 
-    const renderLeafRow = (row: GroupedStatisticTableRow, rowKey: string, groupKey: string): JSX.Element[] => {
+    const renderLeafRow = (
+        row: GroupedStatisticTableRow,
+        rowKey: string,
+        groupKey: string,
+        depth = 0,
+    ): JSX.Element[] => {
         const rowPinKey = getRowPinKey(groupKey, row.category);
         const rowExpansionKey = getRowDetailExpansionKey(groupKey, row.category);
         const isPinned = pinnedRows.has(rowPinKey);
         const isSelected = isRowSelected(groupKey, rowPinKey);
         const canExpandRow = rowDetailsRenderer !== undefined;
+        const childCount = hierarchy?.childrenByCategory.get(row.category)?.length ?? 0;
+        const hasHierarchyChildren = childCount > 0;
+        const isHierarchyExpanded = expandedHierarchyRows.has(row.category);
         const isRowExpanded = canExpandRow && expandedRows.has(rowExpansionKey);
+        const isContentExpanded = isHierarchyExpanded || isRowExpanded;
+        const staleRemainingMs = row.staleRemainingMs ?? staleRowRetentionMs ?? 0;
+        const staleProgressPercent =
+            staleRowRetentionMs === undefined
+                ? 0
+                : Math.max(0, Math.min(100, (staleRemainingMs / staleRowRetentionMs) * 100));
+        const staleRemainingSeconds = Math.ceil(staleRemainingMs / 1000);
         const sparklineHistory = rowHistoryRef.current.get(row.category) ?? [];
         const sparklineBounds = getSmoothedSparklineBounds(getRowSparklineSeriesKey(row.category), sparklineHistory);
 
         const rows: JSX.Element[] = [
             <tr
                 key={rowKey}
-                className={`minecraft-grouped-statistic-child-row${isPinned ? ' minecraft-grouped-statistic-row-pinned' : ''}${isSelected ? ' minecraft-grouped-statistic-row-selected' : ''}${isRowExpanded ? ' minecraft-grouped-statistic-row-expanded' : ''}`}
+                className={`minecraft-grouped-statistic-child-row${isPinned ? ' minecraft-grouped-statistic-row-pinned' : ''}${isSelected ? ' minecraft-grouped-statistic-row-selected' : ''}${isContentExpanded ? ' minecraft-grouped-statistic-row-expanded' : ''}${hasHierarchyChildren ? ' minecraft-grouped-statistic-parent-row' : ''}${row.isStale ? ' minecraft-grouped-statistic-row-stale' : ''}`}
             >
                 <td className="minecraft-grouped-statistic-table-grid-pin">
                     <VSCodeCheckbox
@@ -1395,32 +1853,75 @@ const MinecraftGroupedStatisticTable = forwardRef<
                     </td>
                 )}
                 <td>
-                    <div className="minecraft-grouped-statistic-child-label">
-                        {canExpandRow && (
-                            <button
-                                type="button"
-                                className="minecraft-grouped-statistic-toggle"
-                                onClick={() => onToggleExpandedRow(groupKey, row.category)}
-                                aria-expanded={isRowExpanded}
-                                aria-label={
-                                    isRowExpanded
-                                        ? `Collapse details for ${row.category}`
-                                        : `Expand details for ${row.category}`
-                                }
+                    <div className="minecraft-grouped-statistic-child-label" style={{ paddingLeft: `${depth * 16}px` }}>
+                        <div className="minecraft-grouped-statistic-child-name">
+                            {(canExpandRow || hasHierarchyChildren) && (
+                                <button
+                                    type="button"
+                                    className="minecraft-grouped-statistic-toggle"
+                                    onClick={() => onToggleRowContent(groupKey, row.category, isContentExpanded)}
+                                    aria-expanded={isContentExpanded}
+                                    aria-label={
+                                        hasHierarchyChildren
+                                            ? isContentExpanded
+                                                ? `Collapse details and children of ${row.category}`
+                                                : canExpandRow
+                                                  ? `Expand details and ${childCount} children of ${row.category}`
+                                                  : `Expand ${childCount} children of ${row.category}`
+                                            : isContentExpanded
+                                              ? `Collapse details for ${row.category}`
+                                              : `Expand details for ${row.category}`
+                                    }
+                                    title={
+                                        hasHierarchyChildren
+                                            ? `${childCount} ${childCount === 1 ? 'child' : 'children'}`
+                                            : 'Show extra details'
+                                    }
+                                >
+                                    {isContentExpanded ? '▾' : '▸'}
+                                </button>
+                            )}
+                            <span
+                                className={`minecraft-grouped-statistic-child-key${canExpandRow ? ' minecraft-grouped-statistic-child-key-expandable' : ''}`}
                             >
-                                {isRowExpanded ? '▾' : '▸'}
-                            </button>
+                                {keyFormatter ? keyFormatter(row.category) : row.category}
+                            </span>
+                        </div>
+                        {(hasHierarchyChildren || row.isStale) && (
+                            <div className="minecraft-grouped-statistic-child-meta">
+                                {hasHierarchyChildren && (
+                                    <span className="minecraft-grouped-statistic-child-count">
+                                        {childCount} {childCount === 1 ? 'child' : 'children'}
+                                    </span>
+                                )}
+                                {row.isStale && (
+                                    <span
+                                        className="minecraft-grouped-statistic-stale-indicator"
+                                        role="progressbar"
+                                        aria-valuemin={0}
+                                        aria-valuemax={staleRowRetentionMs ?? 0}
+                                        aria-valuenow={staleRemainingMs}
+                                        aria-valuetext={`${isPinned ? 'Timer paused. ' : ''}${staleRemainingSeconds} seconds until this entity is removed`}
+                                        title={
+                                            isPinned
+                                                ? 'Removed; timer paused while pinned.'
+                                                : `Removed; disappears in about ${staleRemainingSeconds} seconds.`
+                                        }
+                                    >
+                                        <span
+                                            className="minecraft-grouped-statistic-stale-indicator-progress"
+                                            style={{ width: `${staleProgressPercent}%` }}
+                                        />
+                                        <span className="minecraft-grouped-statistic-stale-indicator-label">Removed</span>
+                                    </span>
+                                )}
+                            </div>
                         )}
-                        <span
-                            className={`minecraft-grouped-statistic-child-key${canExpandRow ? ' minecraft-grouped-statistic-child-key-expandable' : ''}`}
-                        >
-                            {keyFormatter ? keyFormatter(row.category) : row.category}
-                        </span>
                     </div>
                 </td>
-                {row.values.map((value, valueIndex) => (
+                {valueLabels.map((_, valueIndex) => (
                     <td key={valueIndex} className="minecraft-grouped-statistic-table-grid-numeric">
-                        {formatCellValue(value, valueIndex)}
+                        {formatCellValue(row.values[valueIndex] ?? '', valueIndex)}
                     </td>
                 ))}
                 {sparklineColumnIndex !== undefined && (
@@ -1686,22 +2187,31 @@ const MinecraftGroupedStatisticTable = forwardRef<
                                       return rows;
                                   }
 
+                                  const visibleGroupRows = hierarchy
+                                      ? getVisibleHierarchicalRows(group.key, group.rows)
+                                      : group.rows.map(row => ({ row, depth: 0 }));
+
                                   return [
                                       ...rows,
-                                      ...group.rows.flatMap((row, rowIndex) =>
+                                      ...visibleGroupRows.flatMap(({ row, depth }, rowIndex) =>
                                           renderLeafRow(
                                               row,
                                               `group-${group.expansionKey}-${groupIndex}-row-${row.category}-${rowIndex}`,
                                               group.key,
+                                              depth,
                                           ),
                                       ),
                                   ];
                               })
-                            : sortedFlatData.flatMap((row, rowIndex) =>
+                            : (hierarchy
+                                  ? getVisibleHierarchicalRows(undefined)
+                                  : sortedFlatData.map(row => ({ row, depth: 0 }))
+                              ).flatMap(({ row, depth }, rowIndex) =>
                                   renderLeafRow(
                                       row,
                                       `flat-row-${row.category}-${rowIndex}`,
-                                      groupKeyResolver(row.category),
+                                      resolveRowGroupKey(row.category),
+                                      depth,
                                   ),
                               )}
                     </tbody>

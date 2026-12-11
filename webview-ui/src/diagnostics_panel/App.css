@@ -635,12 +635,61 @@ main {
 
 .minecraft-grouped-statistic-child-label {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.minecraft-grouped-statistic-child-name {
+  display: flex;
   align-items: center;
   min-width: 0;
+  max-width: 100%;
+}
+
+.minecraft-grouped-statistic-child-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-left: 20px;
+}
+
+.minecraft-grouped-statistic-child-count {
+  color: var(--vscode-descriptionForeground);
+  font-size: 0.85em;
 }
 
 .minecraft-grouped-statistic-child-key-expandable {
   padding-left: 0;
+}
+
+.minecraft-grouped-statistic-stale-indicator {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 58px;
+  height: 16px;
+  overflow: hidden;
+  border: 1px solid var(--vscode-descriptionForeground);
+  border-radius: 8px;
+  background-color: var(--vscode-editor-background);
+  color: var(--vscode-editor-foreground);
+  font-size: 0.75em;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.minecraft-grouped-statistic-stale-indicator-progress {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background-color: color-mix(in srgb, var(--vscode-editorWarning-foreground) 25%, var(--vscode-editor-background));
+}
+
+.minecraft-grouped-statistic-stale-indicator-label {
+  position: relative;
+  z-index: 1;
 }
 
 .minecraft-grouped-statistic-row-expanded {
@@ -659,6 +708,16 @@ main {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.minecraft-entity-row-details-foldout > summary {
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.minecraft-entity-row-details-foldout[open] > summary {
+  margin-bottom: 10px;
 }
 
 .minecraft-entity-row-details-grid {

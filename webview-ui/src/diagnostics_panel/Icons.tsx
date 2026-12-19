@@ -41,4 +41,16 @@ export const Icons = {
             <path d="M8 2L12 8L8 14V2Z" fill="currentColor" />
         </svg>
     ),
+    collapseSidebar: (
+        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" xmlns="http://www.w3.org/2000/svg">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+            <path d="M10.5 2.5V13.5M7 5.5L4.75 8L7 10.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    ),
+    expandSidebar: (
+        <svg width="20" height="20" viewBox="0 0 16 16" fill="none" stroke="currentColor" xmlns="http://www.w3.org/2000/svg">
+            <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+            <path d="M10.5 2.5V13.5M5 5.5L7.25 8L5 10.5" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    ),
 };

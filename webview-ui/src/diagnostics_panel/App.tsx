@@ -70,6 +70,7 @@ function App() {
         window.initialParams.diagnosticsTabStates ?? {},
     );
     const [pendingTabs, setPendingTabs] = useState<Record<string, boolean>>({});
+    const [sidebarOpen, setSidebarOpen] = useState<boolean>(true);
     // Dynamic schema received from the game on connect. Merged into the prefab tab list.
     const [schema, setSchema] = useState<DiagnosticsTabDescriptor[]>([]);
 
@@ -185,7 +186,15 @@ function App() {
                 />
             )}
             <div className="vertical-tabs-container">
-                <div className="vertical-tab-list">
+                <button
+                    className="sidebar-toggle"
+                    title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar'}
+                    aria-expanded={sidebarOpen}
+                    onClick={() => setSidebarOpen(open => !open)}
+                >
+                    {sidebarOpen ? Icons.collapseSidebar : Icons.expandSidebar}
+                </button>
+                <div className="vertical-tab-list" hidden={!sidebarOpen}>
                     {mergedTabs.map(tab => (
                         <div className="vertical-tab-row" key={tab.name}>
                             <button
